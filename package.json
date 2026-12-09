@@ -19,6 +19,7 @@
     "test:api": "uv run --directory apps/api pytest -q",
     "test:e2e": "npm run e2e -w @swolltech/web",
     "test:all": "npm run typecheck && npm test && npm run test:e2e",
+    "check": "bash scripts/check.sh",
     "seed:demo": "uv run --directory apps/api python scripts/seed_demo.py"
   }
 }
