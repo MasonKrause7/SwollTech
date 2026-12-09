@@ -54,6 +54,24 @@ npm run seed:demo -- --email demo@example.com --fresh   # 18 months of believabl
 
 ## Tests
 
+There is no GitHub Actions CI. Before merging to `master`, run every check locally:
+
+```bash
+npm run check            # same as: bash scripts/check.sh
+npm run check -- --quick # skip the slow steps: phone bundle, dependency audits, Playwright
+```
+
+It needs Node 22, uv and Docker, and runs what CI used to, in the same order:
+
+1. **api:** a throwaway `postgres:16` on a random free port, migrations applied to it, then the API suite with an 80% coverage floor.
+2. **js:** `npm ci`, every typecheck, every unit suite, the web build.
+3. **release:** the API contract matches the routes, the API refuses an unsafe Vercel config, the phone release bundle builds (`expo export`), no unallowed high-severity advisories in shipped JS dependencies (`scripts/audit.mjs`), no known vulnerabilities in API dependencies (`pip-audit`).
+4. **e2e:** a second throwaway `postgres:16`, Chromium, then the Playwright suite.
+
+Every step runs even if an earlier one fails, and it ends with a PASS/FAIL summary. The containers are removed when it exits. `--skip-install` keeps your current `node_modules`. Agents must run it and paste the summary into the PR.
+
+The individual commands:
+
 ```bash
 npm run db:up        # once: starts the disposable test database
 npm test             # shared packages, web, phone logic, then the API
@@ -78,7 +96,7 @@ After changing API routes, regenerate the contract:
 cd apps/api && uv run python -c "import json; from swolltech.main import app; json.dump(app.openapi(), open('../../packages/api-client/openapi.json','w'), indent=1)"
 ```
 
-CI (`.github/workflows/ci.yml`) runs the API suite with an 80% coverage floor, every typecheck and unit suite, the web build, then the Playwright suite.
+`npm run check` (above) runs all of these plus the release checks; run it before merging.
 
 ## Going to production
 
@@ -98,7 +116,10 @@ Pushing a branch deploys a preview of both; merging to `master` deploys producti
    cd apps/api && MIGRATION_DATABASE_URL="$DATABASE_URL_UNPOOLED" uv run python -m scripts.migrate
    rm /tmp/swolltech.env
    ```
-   Or run the `migrate` GitHub workflow (secret `MIGRATION_DATABASE_URL` in the `production` environment).
+   This is the only way to migrate: there is no GitHub workflow for it any more. For the preview database use `--environment preview`. If you are not linked to `swolltech-api`, run `vercel link --project swolltech-api` first, or copy the direct connection string from the Neon console (opened from the Vercel Storage tab) with connection pooling turned off, so the host has no `-pooler`, and run:
+   ```bash
+   cd apps/api && MIGRATION_DATABASE_URL='postgresql://...' uv run python -m scripts.migrate
+   ```
 2. **Neon Auth settings** (Neon console, opened from the Vercel Storage tab): add the web origins (`https://swolltech.com`, `https://www.swolltech.com`, and the preview pattern you use) to trusted domains, turn off localhost for production, set the app name, and decide on email verification. The phone sends `Origin: https://swolltech.com`, so it is covered by the same entry.
 3. **API (`swolltech-api`).** A Vercel FastAPI function: `pyproject.toml` `[tool.vercel] entrypoint = "swolltech.main:app"`, `apps/api/vercel.json` pins region pdx1 (next to Neon us-west-2). Environment: the Neon values above, `SWOLLTECH_DEPLOYED=1`, `CORS_ORIGINS` (web origins), optional `CORS_ORIGIN_REGEX` (web previews), `KV_REST_API_URL`/`KV_REST_API_TOKEN` (Upstash Redis from the Marketplace, for rate limits), the `S3_*` values for set videos, `SENTRY_DSN`.
    - The API refuses to start if `DATABASE_URL` or `NEON_AUTH_BASE_URL` is missing on Vercel, `CORS_ORIGINS` only lists localhost, `DEV_JWT_SECRET` is set, or `DEV_TOKEN_ENABLED` is on anywhere but a local machine with a local database. It warns (and limits per instance) when Upstash is not configured.
@@ -108,6 +129,6 @@ Pushing a branch deploys a preview of both; merging to `master` deploys producti
 4. **Web (`swolltech-web`).** Needs `VITE_API_URL` and `VITE_NEON_AUTH_URL`; deployed builds fail without them, if they point at localhost, or if dev login is on. The browser talks to Neon Auth through `/api/auth/*`, a small same-origin proxy function (`apps/web/api/neon-auth.ts`) so the session cookie is first-party. (A plain rewrite does not work: Neon Auth rejects the `X-Forwarded-Host` it adds.) `/privacy`, `/terms` and `/support` are public pages (also the App Store privacy and support URLs).
 5. **Phone.** The EAS project is linked (`owner` and `extra.eas.projectId` in `app.json`). `eas.json` sets `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_NEON_AUTH_URL` and `EXPO_PUBLIC_WEB_URL` per profile. Then `eas build -p ios --profile production` and `eas submit -p ios`. iPhone only (`supportsTablet: false`). Bundle IDs are `com.swolltech.app`.
 
-CI also runs release checks: the API contract matches the routes, the API refuses an unsafe Vercel config, migrations apply to a fresh database, the phone bundle builds, and no high-severity vulnerabilities in shipped dependencies.
+Before merging, `npm run check` also runs the release checks: the API contract matches the routes, the API refuses an unsafe Vercel config, migrations apply to a fresh database, the phone bundle builds, and no high-severity vulnerabilities in shipped dependencies.
 
 Preview deployments are behind Vercel Authentication. Use a protection-bypass token (Project Settings, Deployment Protection) for scripted checks against them.
